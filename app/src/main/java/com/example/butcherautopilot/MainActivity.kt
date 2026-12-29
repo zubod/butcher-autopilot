@@ -31,7 +31,7 @@ class MainActivity : Activity() {
             val y=(root.getChildAt(5) as EditText).text.toString().toFloatOrNull()
             val r=(root.getChildAt(7) as EditText).text.toString().toFloatOrNull()
             val d=dwell.text.toString().toIntOrNull()
-            if(x==null || y==null || r==null || d==null || x !in 0f..100f || y !in 0f..100f || r !in 1f..30f || d !in 1..300) Toast.makeText(this@MainActivity,"Проверь значения",Toast.LENGTH_SHORT).show()
+            if(x==null || y==null || r==null || d==null || x !in 0f..100f || y !in 0f..100f || r !in 1f..30f || d !in 1..50) Toast.makeText(this@MainActivity,"Проверь значения",Toast.LENGTH_SHORT).show()
             else { prefs.edit().putFloat("x",x).putFloat("y",y).putFloat("radius",r).putInt("dwell",d).apply(); Toast.makeText(this@MainActivity,"Настройки сохранены",Toast.LENGTH_SHORT).show() }
         }})
         root.addView(Button(this).apply { text="ВКЛЮЧИТЬ СЛУЖБУ"; setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } })
