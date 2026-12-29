@@ -14,6 +14,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.min
@@ -31,16 +32,29 @@ class AutoPilotAccessibilityService : AccessibilityService() {
     private var dwell = 20_000L
     private var windowManager: WindowManager? = null
     private var controlPanel: View? = null
+    private var statusText: TextView? = null
+    private var startedAt = 0L
+    private var lastElapsed = 0L
+    private var interruptionCount = 0
+
+    private val statusTicker = object : Runnable {
+        override fun run() {
+            updateStatus()
+            if (running || stopping) handler.postDelayed(this, 1000)
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         showControls()
+        updateStatus()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
-    override fun onInterrupt() { stop(false) }
+    override fun onInterrupt() { registerInterruption("Служба прервана"); stop(false) }
 
     override fun onDestroy() {
+        handler.removeCallbacks(statusTicker)
         removeControls()
         super.onDestroy()
     }
@@ -64,8 +78,9 @@ class AutoPilotAccessibilityService : AccessibilityService() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(6, 6, 6, 6)
-            setBackgroundColor(0xDD202820.toInt())
+            setPadding(5, 3, 5, 3)
+            setBackgroundColor(0xE6202820.toInt())
+            gravity = Gravity.CENTER_VERTICAL
         }
         val startButton = Button(this).apply {
             text = "СТАРТ"
@@ -77,8 +92,17 @@ class AutoPilotAccessibilityService : AccessibilityService() {
             isAllCaps = false
             setOnClickListener { stop(true) }
         }
+        val stats = TextView(this).apply {
+            text = "Удержание: 00:00\nПрерывания: 0"
+            textSize = 11f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(8, 0, 8, 0)
+            minWidth = 112
+        }
+        statusText = stats
         panel.addView(startButton, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         panel.addView(stopButton, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        panel.addView(stats, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -87,8 +111,8 @@ class AutoPilotAccessibilityService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.END
-            x = 12
-            y = 150
+            x = 8
+            y = 145
         }
         try {
             windowManager?.addView(panel, params)
@@ -103,6 +127,27 @@ class AutoPilotAccessibilityService : AccessibilityService() {
             controlPanel?.let { windowManager?.removeView(it) }
         } catch (_: Exception) {}
         controlPanel = null
+        statusText = null
+    }
+
+    private fun elapsedMs(): Long {
+        return if (running || stopping) (System.currentTimeMillis() - startedAt).coerceAtLeast(0) else lastElapsed
+    }
+
+    private fun updateStatus() {
+        val totalSeconds = elapsedMs() / 1000
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        val seconds = totalSeconds % 60
+        val time = if (hours > 0) "%02d:%02d:%02d".format(hours, minutes, seconds)
+                   else "%02d:%02d".format(minutes, seconds)
+        statusText?.text = "Удержание: $time\nПрерывания: $interruptionCount"
+    }
+
+    private fun registerInterruption(message: String) {
+        interruptionCount++
+        updateStatus()
+        Toast.makeText(this, "$message (#$interruptionCount)", Toast.LENGTH_LONG).show()
     }
 
     private fun start() {
@@ -119,8 +164,12 @@ class AutoPilotAccessibilityService : AccessibilityService() {
         lowerY = (centerY + radius).coerceIn(2f, metrics.heightPixels - 2f)
         y = upperY
         dwell = p.getInt("dwell", 20).coerceIn(1, 50) * 1000L
+        startedAt = System.currentTimeMillis()
+        lastElapsed = 0L
         running = true
         stopping = false
+        handler.removeCallbacks(statusTicker)
+        handler.post(statusTicker)
         val path = Path().apply { moveTo(centerX, centerY); lineTo(x, y) }
         send(GestureDescription.StrokeDescription(path, 0, 400, true)) { pause() }
         Toast.makeText(this, "Автопилот запущен", Toast.LENGTH_SHORT).show()
@@ -145,6 +194,7 @@ class AutoPilotAccessibilityService : AccessibilityService() {
         val next = try {
             previous.continueStroke(path, 0, duration.coerceAtLeast(1), keep)
         } catch (_: Exception) {
+            registerInterruption("Не удалось продолжить касание")
             stop(false)
             return
         }
@@ -163,17 +213,23 @@ class AutoPilotAccessibilityService : AccessibilityService() {
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 inFlight = false
                 stroke = null
+                if (running) registerInterruption("Касание прервано Android или игрой")
                 running = false
                 stopping = false
-                Toast.makeText(this@AutoPilotAccessibilityService, "Жест прерван Android или игрой", Toast.LENGTH_LONG).show()
+                lastElapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0)
+                handler.removeCallbacks(statusTicker)
+                updateStatus()
             }
         }, handler)
         if (!accepted) {
             inFlight = false
             stroke = null
+            if (running) registerInterruption("Android отклонил касание")
             running = false
             stopping = false
-            Toast.makeText(this, "Android отклонил касание", Toast.LENGTH_LONG).show()
+            lastElapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0)
+            handler.removeCallbacks(statusTicker)
+            updateStatus()
         }
     }
 
@@ -181,18 +237,22 @@ class AutoPilotAccessibilityService : AccessibilityService() {
         if (!running && !stopping) return
         running = false
         stopping = true
+        lastElapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0)
+        handler.removeCallbacks(statusTicker)
+        updateStatus()
         if (show) Toast.makeText(this, "Останавливаю…", Toast.LENGTH_SHORT).show()
         if (!inFlight && stroke != null) release()
     }
 
     private fun release() {
-        val previous = stroke ?: run { stopping = false; return }
+        val previous = stroke ?: run { stopping = false; updateStatus(); return }
         val path = Path().apply { moveTo(x, y); lineTo(x + 0.1f, y) }
         val end = try {
             previous.continueStroke(path, 0, 40, false)
         } catch (_: Exception) {
             stroke = null
             stopping = false
+            updateStatus()
             return
         }
         inFlight = true
@@ -201,6 +261,7 @@ class AutoPilotAccessibilityService : AccessibilityService() {
                 inFlight = false
                 stroke = null
                 stopping = false
+                updateStatus()
                 Toast.makeText(this@AutoPilotAccessibilityService, "Остановлено", Toast.LENGTH_SHORT).show()
             }
 
@@ -208,12 +269,14 @@ class AutoPilotAccessibilityService : AccessibilityService() {
                 inFlight = false
                 stroke = null
                 stopping = false
+                updateStatus()
             }
         }, handler)
         if (!accepted) {
             inFlight = false
             stroke = null
             stopping = false
+            updateStatus()
         }
     }
 
