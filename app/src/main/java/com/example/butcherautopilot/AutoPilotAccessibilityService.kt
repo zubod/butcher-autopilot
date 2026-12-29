@@ -2,6 +2,9 @@ package com.example.butcherautopilot
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.os.Handler
@@ -9,6 +12,7 @@ import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -32,7 +36,15 @@ class AutoPilotAccessibilityService : AccessibilityService() {
     private var dwell = 20_000L
     private var windowManager: WindowManager? = null
     private var controlPanel: View? = null
+    private var directionPadView: View? = null
     private var statusText: TextView? = null
+    private var baseX = 0f
+    private var baseY = 0f
+    private var movementRadius = 0f
+    private var autoToLower = true
+    private var nextAutoSwitchAt = 0L
+    private var manualDX: Float? = null
+    private var manualDY: Float? = null
     private var startedAt = 0L
     private var lastElapsed = 0L
     private var interruptionCount = 0
@@ -47,6 +59,7 @@ class AutoPilotAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         showControls()
+        showDirectionPad()
         updateStatus()
     }
 
@@ -56,6 +69,7 @@ class AutoPilotAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         handler.removeCallbacks(statusTicker)
         removeControls()
+        removeDirectionPad()
         super.onDestroy()
     }
 
@@ -130,6 +144,107 @@ class AutoPilotAccessibilityService : AccessibilityService() {
         statusText = null
     }
 
+    // Separate touch overlay: it changes the virtual joystick direction without
+    // touching or releasing the game's original joystick anchor.
+    private fun showDirectionPad() {
+        if (directionPadView != null) return
+        val pad = DirectionPad()
+        val size = (136f * resources.displayMetrics.density).toInt()
+        val params = WindowManager.LayoutParams(
+            size, size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (16f * resources.displayMetrics.density).toInt()
+            y = (280f * resources.displayMetrics.density).toInt()
+        }
+        try {
+            windowManager?.addView(pad, params)
+            directionPadView = pad
+        } catch (_: Exception) {
+            Toast.makeText(this, "Не удалось показать мини-джойстик", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun removeDirectionPad() {
+        try {
+            directionPadView?.let { windowManager?.removeView(it) }
+        } catch (_: Exception) {}
+        directionPadView = null
+        manualDX = null
+        manualDY = null
+    }
+
+    private fun setManualDirection(dx: Float?, dy: Float?) {
+        manualDX = dx
+        manualDY = dy
+    }
+
+    private inner class DirectionPad : View(this@AutoPilotAccessibilityService) {
+        private val density = resources.displayMetrics.density
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var knobX = 0f
+        private var knobY = 0f
+        private val deadZone = 0.16f
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val outer = min(cx, cy) - 5f * density
+            val knobRadius = 19f * density
+            paint.style = Paint.Style.FILL
+            paint.color = 0x88303942.toInt()
+            canvas.drawCircle(cx, cy, outer, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2f * density
+            paint.color = 0xCCFFFFFF.toInt()
+            canvas.drawCircle(cx, cy, outer, paint)
+            paint.style = Paint.Style.FILL
+            paint.color = 0xDDE5E7EB.toInt()
+            canvas.drawCircle(cx + knobX, cy + knobY, knobRadius, paint)
+            paint.color = 0xAA202830.toInt()
+            paint.textAlign = Paint.Align.CENTER
+            paint.textSize = 9f * density
+            canvas.drawText("РУЧНОЙ", cx, height - 2f * density, paint)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val cx = width / 2f
+            val cy = height / 2f
+            val maxTravel = min(cx, cy) - 27f * density
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    val rawX = event.x - cx
+                    val rawY = event.y - cy
+                    val length = kotlin.math.sqrt(rawX * rawX + rawY * rawY)
+                    val scale = if (length > maxTravel) maxTravel / length else 1f
+                    knobX = rawX * scale
+                    knobY = rawY * scale
+                    val dx = (knobX / maxTravel).coerceIn(-1f, 1f)
+                    val dy = (knobY / maxTravel).coerceIn(-1f, 1f)
+                    if (kotlin.math.sqrt(dx * dx + dy * dy) >= deadZone) {
+                        setManualDirection(dx, dy)
+                    } else {
+                        setManualDirection(null, null)
+                    }
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    knobX = 0f
+                    knobY = 0f
+                    setManualDirection(null, null)
+                    invalidate()
+                    return true
+                }
+            }
+            return true
+        }
+    }
+
     private fun elapsedMs(): Long {
         return if (running || stopping) (System.currentTimeMillis() - startedAt).coerceAtLeast(0) else lastElapsed
     }
@@ -159,43 +274,63 @@ class AutoPilotAccessibilityService : AccessibilityService() {
         val centerX = metrics.widthPixels * p.getFloat("x", 18f) / 100f
         val centerY = metrics.heightPixels * p.getFloat("y", 82f) / 100f
         val radius = min(metrics.widthPixels, metrics.heightPixels) * p.getFloat("radius", 10f) / 100f
+        baseX = centerX
+        baseY = centerY
+        movementRadius = radius
         x = centerX
         upperY = (centerY - radius).coerceIn(2f, metrics.heightPixels - 2f)
         lowerY = (centerY + radius).coerceIn(2f, metrics.heightPixels - 2f)
         y = upperY
         dwell = p.getInt("dwell", 20).coerceIn(1, 50) * 1000L
+        autoToLower = true
+        manualDX = null
+        manualDY = null
         startedAt = System.currentTimeMillis()
+        nextAutoSwitchAt = startedAt + dwell
         lastElapsed = 0L
         running = true
         stopping = false
         handler.removeCallbacks(statusTicker)
         handler.post(statusTicker)
         val path = Path().apply { moveTo(centerX, centerY); lineTo(x, y) }
-        send(GestureDescription.StrokeDescription(path, 0, 400, true)) { pause() }
+        send(GestureDescription.StrokeDescription(path, 0, 400, true)) { movementTick() }
         Toast.makeText(this, "Автопилот запущен", Toast.LENGTH_SHORT).show()
     }
 
-    private fun pause() {
+    // Update the virtual finger in short slices. This makes the separate
+    // mini-joystick responsive while preserving one continuous Accessibility
+    // stroke anchored at the original game joystick center.
+    private fun movementTick() {
         if (!running) return
-        // Keep the stroke endpoint exactly at (x, y). The old implementation
-        // ended at x + 0.1 px but the next segment restarted at x, which can
-        // make continueStroke fail or leave the stick stuck in one direction.
-        // A tiny out-and-back path keeps a non-zero path length and returns
-        // the virtual finger to the exact same joystick coordinate.
+        val now = System.currentTimeMillis()
+        val dx = manualDX
+        val dy = manualDY
+        val targetX: Float
+        val targetY: Float
+        if (dx != null && dy != null) {
+            targetX = (baseX + dx * movementRadius).coerceIn(2f, resources.displayMetrics.widthPixels - 2f)
+            targetY = (baseY + dy * movementRadius).coerceIn(2f, resources.displayMetrics.heightPixels - 2f)
+        } else {
+            if (now >= nextAutoSwitchAt) {
+                autoToLower = !autoToLower
+                nextAutoSwitchAt = now + dwell
+            }
+            targetX = baseX
+            targetY = if (autoToLower) lowerY else upperY
+        }
+
         val path = Path().apply {
             moveTo(x, y)
-            lineTo(x + 1f, y)
-            lineTo(x, y)
+            if (abs(targetX - x) < 0.5f && abs(targetY - y) < 0.5f) {
+                lineTo(x + 1f, y)
+                lineTo(x, y)
+            } else {
+                lineTo(targetX, targetY)
+            }
         }
-        continuePath(path, dwell, true) { moveSide() }
-    }
-
-    private fun moveSide() {
-        if (!running) return
-        val target = if (abs(y - upperY) < 1f) lowerY else upperY
-        val path = Path().apply { moveTo(x, y); lineTo(x, target) }
-        y = target
-        continuePath(path, 400, true) { pause() }
+        x = targetX
+        y = targetY
+        continuePath(path, 120L, true) { movementTick() }
     }
 
     private fun continuePath(path: Path, duration: Long, keep: Boolean, done: () -> Unit) {
