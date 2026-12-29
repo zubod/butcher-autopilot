@@ -177,7 +177,16 @@ class AutoPilotAccessibilityService : AccessibilityService() {
 
     private fun pause() {
         if (!running) return
-        val path = Path().apply { moveTo(x, y); lineTo(x + 0.1f, y) }
+        // Keep the stroke endpoint exactly at (x, y). The old implementation
+        // ended at x + 0.1 px but the next segment restarted at x, which can
+        // make continueStroke fail or leave the stick stuck in one direction.
+        // A tiny out-and-back path keeps a non-zero path length and returns
+        // the virtual finger to the exact same joystick coordinate.
+        val path = Path().apply {
+            moveTo(x, y)
+            lineTo(x + 1f, y)
+            lineTo(x, y)
+        }
         continuePath(path, dwell, true) { moveSide() }
     }
 
