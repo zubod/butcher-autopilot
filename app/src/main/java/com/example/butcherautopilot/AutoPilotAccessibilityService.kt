@@ -39,7 +39,7 @@ class AutoPilotAccessibilityService : AccessibilityService() {
     private fun start() {
         val p=getSharedPreferences("autopilot",MODE_PRIVATE)
         val m=DisplayMetrics()
-        @Suppress("DEPRECATION") windowManager.defaultDisplay.getRealMetrics(m)
+        @Suppress("DEPRECATION") (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(m)
         val centerX=m.widthPixels*p.getFloat("x",18f)/100f
         val centerY=m.heightPixels*p.getFloat("y",82f)/100f
         val radius=min(m.widthPixels,m.heightPixels)*p.getFloat("radius",10f)/100f
