@@ -44,7 +44,7 @@ class AutoPilotAccessibilityService : AccessibilityService() {
         val centerY=m.heightPixels*p.getFloat("y",82f)/100f
         val radius=min(m.widthPixels,m.heightPixels)*p.getFloat("radius",10f)/100f
         x=centerX; upperY=(centerY-radius).coerceIn(2f,m.heightPixels-2f); lowerY=(centerY+radius).coerceIn(2f,m.heightPixels-2f); y=upperY
-        dwell=p.getInt("dwell",20).coerceIn(1,300)*1000L
+        dwell=p.getInt("dwell",20).coerceIn(1,50)*1000L
         running=true; stopping=false
         val path=Path().apply { moveTo(centerX,centerY); lineTo(x,y) }
         send(GestureDescription.StrokeDescription(path,0,400,true)) { pause() }
